@@ -115,6 +115,11 @@ int main(int argc, char *argv[])
     memset(entradas, 0, sizeof entradas);
     /* TODO 5: entradas[0] = "." con inodo 2, entradas[1] = ".." con inodo 2
        (el nombre se copia con strcpy en .name) */
+    strcpy(entradas[0].name, ".");
+    entradas[0].inode = 2;
+    strcpy(entradas[1].name, "..");
+    entradas[1].inode = 2;
+
     escribir_bloque(DATA_BLOCKS_START, entradas);
 
     close(fd);
