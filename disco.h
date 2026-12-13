@@ -16,8 +16,13 @@ int disco_liberar_bloque(size_t n);
 int disco_leer_superbloque(struct fs_superblock *superblock);
 int disco_escribir_superbloque(const struct fs_superblock *superblock);
 int disco_dump(void);
+int buscar_en_dir(size_t ino_dir, const char *nombre, size_t *ino);
+int ruta_a_inodo(const char *ruta, size_t *ino);
+int separar_ruta(const char *ruta, char *dir, size_t tam_dir,
+                 char *nombre, size_t tam_nombre);
 int disco_sincronizar(void);
 void disco_cerrar(void);
 size_t disco_num_bloques(void);
+int disco_descriptor(void);
 
 #endif

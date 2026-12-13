@@ -244,6 +244,12 @@ int disco_reservar_bloque(size_t *n)
     {
         if ((bitmap[i / 8] & (uint8_t)(1u << (i % 8))) == 0)
         {
+            uint8_t bloque_cero[BLOCK_SIZE];
+            memset(bloque_cero, 0, sizeof(bloque_cero));
+            resultado = disco_escribir_bloque(i, bloque_cero);
+            if (resultado < 0)
+                return resultado;
+
             bitmap[i / 8] |= (uint8_t)(1u << (i % 8));
             resultado = disco_escribir_bloque(DATA_BITMAP_BLOCK, bitmap);
             if (resultado < 0)
@@ -326,6 +332,173 @@ int disco_dump(void)
     return 0;
 }
 
+// Busca una entrada por nombre dentro de un directorio.
+int buscar_en_dir(size_t ino_dir, const char *nombre, size_t *ino)
+{
+    if (nombre == NULL || nombre[0] == '\0' || ino == NULL)
+        return -EINVAL;
+    if (strchr(nombre, '/') != NULL)
+        return -EINVAL;
+    if (strlen(nombre) > MAX_FILENAME_LEN)
+        return -ENAMETOOLONG;
+
+    struct fs_inode dir;
+    int resultado = disco_leer_inodo(ino_dir, &dir);
+    if (resultado < 0)
+        return resultado;
+    if ((dir.mode & S_IFMT) != S_IFDIR)
+        return -ENOTDIR;
+
+    uint32_t indirect[PTRS_PER_BLOCK];
+    if (dir.block[INDIRECT_BLOCK_IDX] != 0)
+    {
+        resultado = disco_leer_bloque(dir.block[INDIRECT_BLOCK_IDX], indirect);
+        if (resultado < 0)
+            return resultado;
+    }
+    else
+    {
+        memset(indirect, 0, sizeof(indirect));
+    }
+
+    size_t bloques = dir.size / BLOCK_SIZE;
+    if (dir.size % BLOCK_SIZE != 0)
+        bloques++;
+
+    for (size_t logico = 0; logico < bloques; logico++)
+    {
+        uint32_t bloque;
+        if (logico < DIRECT_BLOCKS)
+            bloque = dir.block[logico];
+        else
+            bloque = indirect[logico - DIRECT_BLOCKS];
+        if (bloque == 0)
+            continue;
+
+        struct fs_dir_entry entradas[DIR_ENTRIES_PER_BLOCK];
+        resultado = disco_leer_bloque(bloque, entradas);
+        if (resultado < 0)
+            return resultado;
+
+        for (size_t i = 0; i < DIR_ENTRIES_PER_BLOCK; i++)
+        {
+            if (entradas[i].inode != NO_INODE &&
+                strcmp(entradas[i].name, nombre) == 0)
+            {
+                *ino = entradas[i].inode;
+                return 0;
+            }
+        }
+    }
+    return -ENOENT;
+}
+
+// Resuelve una ruta absoluta o relativa desde el directorio raiz.
+int ruta_a_inodo(const char *ruta, size_t *ino)
+{
+    if (ruta == NULL || ruta[0] == '\0' || ino == NULL)
+        return -EINVAL;
+
+    if (strcmp(ruta, "/") == 0)
+    {
+        *ino = ROOT_INODE;
+        return 0;
+    }
+
+    char copia[strlen(ruta) + 1];
+    strcpy(copia, ruta);
+
+    size_t actual = ROOT_INODE;
+    char *componente = copia[0] == '/' ? copia + 1 : copia;
+
+    while (componente != NULL && *componente != '\0')
+    {
+        char *barra = strchr(componente, '/');
+        if (barra != NULL)
+            *barra = '\0';
+
+        if (strcmp(componente, ".") != 0)
+        {
+            size_t siguiente;
+            int resultado = buscar_en_dir(actual, componente, &siguiente);
+            if (resultado < 0)
+                return resultado;
+
+            if (barra == NULL)
+            {
+                *ino = siguiente;
+                return 0;
+            }
+
+            struct fs_inode siguiente_inode;
+            resultado = disco_leer_inodo(siguiente, &siguiente_inode);
+            if (resultado < 0)
+                return resultado;
+            if ((siguiente_inode.mode & S_IFMT) != S_IFDIR)
+                return -ENOTDIR;
+            actual = siguiente;
+        }
+
+        componente = barra == NULL ? NULL : barra + 1;
+        while (componente != NULL && *componente == '/')
+            componente++;
+    }
+
+    *ino = actual;
+    return 0;
+}
+
+// Separa una ruta en directorio padre y nombre final.
+int separar_ruta(const char *ruta, char *dir, size_t tam_dir,
+                 char *nombre, size_t tam_nombre)
+{
+    if (ruta == NULL || dir == NULL || nombre == NULL)
+        return -EINVAL;
+
+    size_t longitud = strlen(ruta);
+    if (longitud == 0)
+        return -EINVAL;
+
+    char copia[longitud + 1];
+    strcpy(copia, ruta);
+    while (longitud > 1 && copia[longitud - 1] == '/')
+        copia[--longitud] = '\0';
+    if (strcmp(copia, "/") == 0)
+        return -EINVAL;
+
+    char *barra = strrchr(copia, '/');
+    char *base = barra == NULL ? copia : barra + 1;
+    if (base[0] == '\0')
+        return -EINVAL;
+    if (strlen(base) > MAX_FILENAME_LEN)
+        return -ENAMETOOLONG;
+    if (tam_nombre < strlen(base) + 1)
+        return -ENAMETOOLONG;
+
+    if (barra == NULL)
+    {
+        if (tam_dir < 2)
+            return -ENAMETOOLONG;
+        strcpy(dir, ".");
+    }
+    else if (barra == copia)
+    {
+        if (tam_dir < 2)
+            return -ENAMETOOLONG;
+        strcpy(dir, "/");
+    }
+    else
+    {
+        *barra = '\0';
+        if (tam_dir < strlen(copia) + 1)
+            return -ENAMETOOLONG;
+        strcpy(dir, copia);
+    }
+
+    strcpy(nombre, base);
+    return 0;
+}
+
 // Fuerza la escritura a disco.
 int disco_sincronizar(void)
 {
@@ -355,4 +528,10 @@ void disco_cerrar(void)
 size_t disco_num_bloques(void)
 {
     return n_bloques;
+}
+
+// Descriptor de la imagen abierta, para pasarlo a FUSE como private_data.
+int disco_descriptor(void)
+{
+    return fd_disco;
 }

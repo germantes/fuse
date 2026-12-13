@@ -1,23 +1,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <fcntl.h>
 #include <unistd.h>
 #include <time.h>
 #include <sys/stat.h>
 #include "miFUSE.h"
-
-static int fd; /* descriptor de la imagen */
-
-/* Escribe un bloque entero (4096 bytes) en la posición del bloque n */
-static void escribir_bloque(uint32_t n, const void *buf)
-{
-    if (pwrite(fd, buf, BLOCK_SIZE, (off_t)n * BLOCK_SIZE) != BLOCK_SIZE)
-    {
-        perror("pwrite");
-        exit(1);
-    }
-}
+#include "disco.h"
 
 /* Pone a 1 el bit n de un bitmap */
 static void marcar_bit(uint8_t *bitmap, uint32_t n)
@@ -32,6 +20,7 @@ int main(int argc, char *argv[])
         fprintf(stderr, "uso: %s imagen num_bloques\n", argv[0]);
         return 1;
     }
+
     uint32_t total = atoi(argv[2]); /* p. ej. 2048 bloques = 8 MB */
     /* TODO 0: si total <= 36 o total > MAX_BLOCKS, error y salir */
     if (total <= 36 || total > MAX_BLOCKS)
@@ -39,15 +28,11 @@ int main(int argc, char *argv[])
         fprintf(stderr, "num_bloques debe estar entre 37 y %d\n", MAX_BLOCKS);
         return 1;
     }
-    fd = open(argv[1], O_RDWR | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0)
+
+    int resultado = disco_crear(argv[1], total);
+    if (resultado < 0)
     {
-        perror("open");
-        return 1;
-    }
-    if (ftruncate(fd, (off_t)total * BLOCK_SIZE) != 0) /* imagen del tamaño justo, toda a ceros */
-    {
-        perror("ftruncate");
+        fprintf(stderr, "no se pudo crear la imagen: %d\n", resultado);
         return 1;
     }
 
@@ -66,7 +51,11 @@ int main(int argc, char *argv[])
     sb.data_bitmap_block = DATA_BITMAP_BLOCK;
     sb.inode_table_block = INODE_TABLE_BLOCKS;
     sb.data_blocks_start = DATA_BLOCKS_START;
-    escribir_bloque(SUPERBLOCK_BLOCK, &sb);
+    if (disco_escribir_bloque(SUPERBLOCK_BLOCK, &sb) < 0)
+    {
+        disco_cerrar();
+        return 1;
+    }
 
     /* 2. Bitmap de inodos (apartado 2) */
     uint8_t bitmap[BLOCK_SIZE];
@@ -75,7 +64,11 @@ int main(int argc, char *argv[])
     marcar_bit(bitmap, 0);
     marcar_bit(bitmap, 1);
     marcar_bit(bitmap, 2);
-    escribir_bloque(INODE_BITMAP_BLOCK, bitmap);
+    if (disco_escribir_bloque(INODE_BITMAP_BLOCK, bitmap) < 0)
+    {
+        disco_cerrar();
+        return 1;
+    }
 
     /* 3. Bitmap de bloques (apartado 2) */
     memset(bitmap, 0, sizeof bitmap);
@@ -89,8 +82,11 @@ int main(int argc, char *argv[])
     {
         marcar_bit(bitmap, i);
     }
-
-    escribir_bloque(DATA_BITMAP_BLOCK, bitmap);
+    if (disco_escribir_bloque(DATA_BITMAP_BLOCK, bitmap) < 0)
+    {
+        disco_cerrar();
+        return 1;
+    }
 
     /* 4. Inodo raíz (apartado 6). La tabla ya está a ceros: solo escribimos el 2 */
     struct fs_inode raiz;
@@ -108,7 +104,11 @@ int main(int argc, char *argv[])
     raiz.ctime = time(NULL);
     raiz.uid = getuid();
     raiz.gid = getgid();
-    pwrite(fd, &raiz, sizeof raiz, (off_t)INODE_TABLE_START * BLOCK_SIZE + ROOT_INODE * INODE_SIZE);
+    if (disco_escribir_inodo(ROOT_INODE, &raiz) < 0)
+    {
+        disco_cerrar();
+        return 1;
+    }
 
     /* 5. Primer bloque del raíz: sus entradas "." y ".." (apartado 5) */
     struct fs_dir_entry entradas[DIR_ENTRIES_PER_BLOCK];
@@ -119,10 +119,14 @@ int main(int argc, char *argv[])
     entradas[0].inode = 2;
     strcpy(entradas[1].name, "..");
     entradas[1].inode = 2;
+    if (disco_escribir_bloque(DATA_BLOCKS_START, entradas) < 0)
+    {
+        disco_cerrar();
+        return 1;
+    }
 
-    escribir_bloque(DATA_BLOCKS_START, entradas);
-
-    close(fd);
+    disco_sincronizar();
+    disco_cerrar();
     printf("Imagen %s creada con %u bloques\n", argv[1], total);
     return 0;
 }
