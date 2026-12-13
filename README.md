@@ -25,3 +25,25 @@ Te propongo este orden. Cada paso deja algo que puedes probar antes de pasar al 
 8. **Opcionales y prueba cruzada:** `statfs` sale casi gratis con los contadores del superbloque. Al final, montad cada uno la imagen del otro equipo.
 
 Monta siempre con `-f -d`, así ves cada llamada que hace FUSE y sus `printf`. Recuerda devolver `-ENOENT`, `-ENOSPC`, etc. Empieza por el paso 2 y, cuando tengas el `mkfs`, pásamelo y te lo reviso.
+
+
+Revision de Copilot 1 a 5:
+┌─────────────┬─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Punto       │ Estado                                                                                                                      │
+├─────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 1. Formato  │ Los tamaños de superbloque, inodo y entrada de directorio compilan con sus _Static_assert. Pero packed sigue presente y     │
+│             │ falta confirmar el formato con el otro equipo.                                                                              │
+├─────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 2. mkfs     │ Crea la imagen, bitmaps, raíz y hola.txt. Hay una discrepancia importante: mkfs guarda inode_table_block = 32, pero el      │
+│             │ contrato actual de miFUSE.h indica 3. Además, atoi acepta argumentos con texto sobrante.                                    │
+├─────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 3. Capa de  │ Lectura/escritura, reservas, liberaciones, contadores y dump están implementados. disco_liberar_inodo() permite liberar el  │
+│ disco       │ inodo raíz 2, lo que podría corromper el sistema de archivos.                                                               │
+├─────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 4. Rutas    │ Búsqueda, resolución y separación están implementadas. Quedan casos límite: //a falla y nombres de directorio malformados   │
+│             │ pueden leerse sin terminador NUL.                                                                                           │
+├─────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 5. Solo     │ getattr, readdir, open y read están implementados. La compilación actual pasa; probé montaje real, ls, cat, lectura         │
+│ lectura     │ indirecta y rechazo de escrituras. No probé paginación de directorios grandes.                                              │
+│ FUSE        │                                                                                                                             │
+└─────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
