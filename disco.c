@@ -198,7 +198,7 @@ int disco_reservar_inodo(size_t *n)
 // Libera un inodo y actualiza el superbloque.
 int disco_liberar_inodo(size_t n)
 {
-    if (n == 0 || n == RESERVED_INODE || n >= TOTAL_INODES)
+    if (n == 0 || n == RESERVED_INODE || n == ROOT_INODE || n >= TOTAL_INODES)
         return -EINVAL;
 
     struct fs_superblock sb;

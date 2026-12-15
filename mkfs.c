@@ -49,7 +49,7 @@ int main(int argc, char *argv[])
     sb.free_inodes_count = TOTAL_INODES - 3;
     sb.inode_bitmap_block = INODE_BITMAP_BLOCK;
     sb.data_bitmap_block = DATA_BITMAP_BLOCK;
-    sb.inode_table_block = INODE_TABLE_BLOCKS;
+    sb.inode_table_block = INODE_TABLE_START;
     sb.data_blocks_start = DATA_BLOCKS_START;
     if (disco_escribir_bloque(SUPERBLOCK_BLOCK, &sb) < 0)
     {
@@ -120,48 +120,54 @@ int main(int argc, char *argv[])
     strcpy(entradas[1].name, "..");
     entradas[1].inode = 2;
 
-    size_t ino_hola, bloque_hola;
-    if (disco_reservar_inodo(&ino_hola) < 0 ||
-        disco_reservar_bloque(&bloque_hola) < 0)
-    {
-        disco_cerrar();
-        return 1;
-    }
-
-    const char contenido[] = "Hola, mundo!\n";
-    struct fs_inode hola;
-    memset(&hola, 0, sizeof hola);
-    hola.mode = S_IFREG | 0644;
-    hola.links_count = 1;
-    hola.uid = getuid();
-    hola.gid = getgid();
-    hola.size = sizeof(contenido) - 1;
-    hola.atime = time(NULL);
-    hola.mtime = hola.atime;
-    hola.ctime = hola.atime;
-    hola.blocks_count = 1;
-    hola.block[0] = bloque_hola;
-    if (disco_escribir_inodo(ino_hola, &hola) < 0)
-    {
-        disco_cerrar();
-        return 1;
-    }
-
-    uint8_t bloque_contenido[BLOCK_SIZE] = {0};
-    memcpy(bloque_contenido, contenido, sizeof(contenido) - 1);
-    if (disco_escribir_bloque(bloque_hola, bloque_contenido) < 0)
-    {
-        disco_cerrar();
-        return 1;
-    }
-
-    entradas[2].inode = (uint32_t)ino_hola;
-    strcpy(entradas[2].name, "hola.txt");
     if (disco_escribir_bloque(DATA_BLOCKS_START, entradas) < 0)
     {
         disco_cerrar();
         return 1;
     }
+
+    // size_t ino_hola, bloque_hola;
+    // if (disco_reservar_inodo(&ino_hola) < 0 ||
+    //     disco_reservar_bloque(&bloque_hola) < 0)
+    // {
+    //     disco_cerrar();
+    //     return 1;
+    // }
+
+    // const char contenido[] = "Hola, mundo!\n";
+    // struct fs_inode hola;
+    // memset(&hola, 0, sizeof hola);
+    // hola.mode = S_IFREG | 0644;
+    // hola.links_count = 1;
+    // hola.uid = getuid();
+    // hola.gid = getgid();
+    // hola.size = sizeof(contenido) - 1;
+    // hola.atime = time(NULL);
+    // hola.mtime = hola.atime;
+    // hola.ctime = hola.atime;
+    // hola.blocks_count = 1;
+    // hola.block[0] = bloque_hola;
+    // if (disco_escribir_inodo(ino_hola, &hola) < 0)
+    // {
+    //     disco_cerrar();
+    //     return 1;
+    // }
+
+    // uint8_t bloque_contenido[BLOCK_SIZE] = {0};
+    // memcpy(bloque_contenido, contenido, sizeof(contenido) - 1);
+    // if (disco_escribir_bloque(bloque_hola, bloque_contenido) < 0)
+    // {
+    //     disco_cerrar();
+    //     return 1;
+    // }
+
+    // entradas[2].inode = (uint32_t)ino_hola;
+    // strcpy(entradas[2].name, "hola.txt");
+    // if (disco_escribir_bloque(DATA_BLOCKS_START, entradas) < 0)
+    // {
+    //     disco_cerrar();
+    //     return 1;
+    // }
 
     disco_sincronizar();
     disco_cerrar();

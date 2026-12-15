@@ -14,31 +14,8 @@
 #include "disco.h"
 #include "miFUSE.h"
 
-static int leer_bloque_fd(int fd, uint32_t bloque, void *buf)
-{
-    size_t leidos = 0;
-    off_t inicio = (off_t)bloque * BLOCK_SIZE;
-
-    while (leidos < BLOCK_SIZE)
-    {
-        ssize_t n = pread(fd, (char *)buf + leidos, BLOCK_SIZE - leidos,
-                          inicio + (off_t)leidos);
-        if (n < 0)
-        {
-            if (errno == EINTR)
-                continue;
-            return -errno;
-        }
-        if (n == 0)
-            return -EIO;
-        leidos += (size_t)n;
-    }
-    return 0;
-}
-
 static int fuse_getattr(const char *path, struct stat *st)
 {
-    (void)path;
     size_t ino;
     struct fs_inode inode;
     int resultado = ruta_a_inodo(path, &ino);
@@ -85,11 +62,10 @@ static int fuse_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
     if (bloques > MAX_FILE_BLOCKS)
         return -EIO;
 
-    int fd = *(int *)fuse_get_context()->private_data;
     uint32_t indirect[PTRS_PER_BLOCK] = {0};
     if (dir.block[INDIRECT_BLOCK_IDX] != 0)
     {
-        resultado = leer_bloque_fd(fd, dir.block[INDIRECT_BLOCK_IDX], indirect);
+        resultado = disco_leer_bloque(dir.block[INDIRECT_BLOCK_IDX], indirect);
         if (resultado < 0)
             return resultado;
     }
@@ -104,7 +80,7 @@ static int fuse_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
             continue;
 
         struct fs_dir_entry entries[DIR_ENTRIES_PER_BLOCK];
-        resultado = leer_bloque_fd(fd, bloque, entries);
+        resultado = disco_leer_bloque(bloque, entries);
         if (resultado < 0)
             return resultado;
 
@@ -124,8 +100,8 @@ static int fuse_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
 
 static int fuse_open(const char *path, struct fuse_file_info *fi)
 {
-    if ((fi->flags & O_ACCMODE) != O_RDONLY)
-        return -EROFS;
+    // if ((fi->flags & O_ACCMODE) != O_RDONLY)
+    //     return -EROFS;
 
     size_t ino;
     struct fs_inode inode;
@@ -147,15 +123,22 @@ static int fuse_open(const char *path, struct fuse_file_info *fi)
 static int fuse_read(const char *path, char *buf, size_t size, off_t offset,
                      struct fuse_file_info *fi)
 {
-    (void)fi;
     if (offset < 0)
         return -EINVAL;
 
+    /* open guarda el inodo en fi->fh; si no hay fi, resolvemos la ruta */
     size_t ino;
+    int resultado;
+    if (fi != NULL && fi->fh != 0)
+        ino = (size_t)fi->fh;
+    else
+    {
+        resultado = ruta_a_inodo(path, &ino);
+        if (resultado < 0)
+            return resultado;
+    }
+
     struct fs_inode inode;
-    int resultado = ruta_a_inodo(path, &ino);
-    if (resultado < 0)
-        return resultado;
     resultado = disco_leer_inodo(ino, &inode);
     if (resultado < 0)
         return resultado;
@@ -173,10 +156,9 @@ static int fuse_read(const char *path, char *buf, size_t size, off_t offset,
         size = INT_MAX;
 
     uint32_t indirect[PTRS_PER_BLOCK] = {0};
-    int fd = *(int *)fuse_get_context()->private_data;
     if (inode.block[INDIRECT_BLOCK_IDX] != 0)
     {
-        resultado = leer_bloque_fd(fd, inode.block[INDIRECT_BLOCK_IDX], indirect);
+        resultado = disco_leer_bloque(inode.block[INDIRECT_BLOCK_IDX], indirect);
         if (resultado < 0)
             return resultado;
     }
@@ -201,22 +183,11 @@ static int fuse_read(const char *path, char *buf, size_t size, off_t offset,
             memset(buf + copiados, 0, tramo);
         else
         {
-            size_t leidos = 0;
-            off_t posicion_disco = (off_t)bloque * BLOCK_SIZE + (off_t)dentro;
-            while (leidos < tramo)
-            {
-                ssize_t n = pread(fd, buf + copiados + leidos, tramo - leidos,
-                                  posicion_disco + (off_t)leidos);
-                if (n < 0)
-                {
-                    if (errno == EINTR)
-                        continue;
-                    return -errno;
-                }
-                if (n == 0)
-                    return -EIO;
-                leidos += (size_t)n;
-            }
+            char bloque_buf[BLOCK_SIZE];
+            resultado = disco_leer_bloque(bloque, bloque_buf);
+            if (resultado < 0)
+                return resultado;
+            memcpy(buf + copiados, bloque_buf + dentro, tramo);
         }
         copiados += tramo;
     }
@@ -229,6 +200,10 @@ static struct fuse_operations operaciones = {
     .readdir = fuse_readdir,
     .open = fuse_open,
     .read = fuse_read,
+    // .create = fuse_create, /* TODO paso 6: descomentar cuando exista fuse_create */
+    // .write = fuse_write,
+    // .truncate = fuse_truncate,
+    // .utimens = fuse_utimens,
 };
 
 int main(int argc, char *argv[])
@@ -256,8 +231,7 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    int fd = disco_descriptor();
-    char **fuse_argv = calloc((size_t)argc + 2, sizeof(*fuse_argv));
+    char **fuse_argv = calloc((size_t)argc + 3, sizeof(*fuse_argv)) /* +3 opciones extra, +1 NULL final */;
     if (fuse_argv == NULL)
     {
         perror("calloc");
@@ -269,10 +243,13 @@ int main(int argc, char *argv[])
     fuse_argv[fuse_argc++] = argv[0];
     for (int i = 2; i < argc; i++)
         fuse_argv[fuse_argc++] = argv[i];
+    // fuse_argv[fuse_argc++] = "-o";
+    // fuse_argv[fuse_argc++] = "ro";
     fuse_argv[fuse_argc++] = "-o";
-    fuse_argv[fuse_argc++] = "ro";
+    fuse_argv[fuse_argc++] = "use_ino"; /* ls -i muestra nuestros numeros de inodo */
+    fuse_argv[fuse_argc++] = "-s"; // con esto lo ejecutamos todo en una sola linea y no hay que poner mutex a la hora de escribir
 
-    int estado = fuse_main(fuse_argc, fuse_argv, &operaciones, &fd);
+    int estado = fuse_main(fuse_argc, fuse_argv, &operaciones, NULL);
     free(fuse_argv);
     disco_cerrar();
     return estado;
